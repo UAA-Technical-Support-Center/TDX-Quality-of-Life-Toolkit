@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         TDX Quality of Life Toolkit
 // @namespace    Any TDX Instance
-// @version      2.1.0
+// @version      2.2.0
 // @description  General-purpose toolkit for any TeamDynamix (TDX) instance's ticket detail, update, and edit pages: feed auto-expand, system-entry filtering, service portal links, keyboard shortcuts, templates menu keyboard fix, off-hold date validation, and archived KB article highlighting (Client Portal KB pages). Domain is auto-detected — no @match editing required.
 // @author       CJ Elardo, Alex Taylor, Claude
 // @match        *://*/TDNext/Apps/*/Tickets/TicketDet*
+// @match        *://*/TDNext/Apps/*/Tickets/TicketTaskDet*
+// @match        *://*/TDNext/Apps/*/Tickets/TicketTaskUpdate*
 // @match        *://*/TDNext/Apps/*/Tickets/Update*
 // @match        *://*/TDNext/Apps/*/Tickets/Edit*
 // @match        *://*/TDClient/*/Portal/KB/Article*
@@ -47,6 +49,12 @@
   const EDITOR_HOOK_FLAG = `_${ID_PREFIX}saveHooked`;        // "_qol-saveHooked"
 
   const TICKET_DET_ANY_APP = /^\/TDNext\/Apps\/\d+\/Tickets\/TicketDet(\.aspx)?(?:$|[/?])/i;
+  // Ticket Task detail page (TicketTaskDet?TicketID=...&TaskID=...). Only the
+  // keyboard shortcuts run here; its Update button is #btnUpdate.
+  const TICKET_TASK_DET_ANY_APP = /^\/TDNext\/Apps\/\d+\/Tickets\/TicketTaskDet(\.aspx)?(?:$|[/?])/i;
+  // Ticket Task Update page. Only the Save shortcuts run here; its Save
+  // button is #btnSave rather than the ticket pages' #btnSubmit.
+  const TICKET_TASK_UPDATE_ANY_APP = /^\/TDNext\/Apps\/\d+\/Tickets\/TicketTaskUpdate(\.aspx)?(?:$|[/?])/i;
   const TICKET_UPDATE_ANY_APP = /^\/TDNext\/Apps\/\d+\/Tickets\/Update(\.aspx)?(?:$|[/?])/i;
   // Edit page shares the same btnSubmit Save button as Update, so
   // update-page-shortcuts covers both — but Templates Menu Fix and Off Hold
@@ -125,7 +133,7 @@
     id: 'ticket-shortcuts',
     label: 'Ticket Keyboard Shortcuts',
     defaultEnabled: true,
-    matches: (pathname) => TICKET_DET_ANY_APP.test(pathname),
+    matches: (pathname) => TICKET_DET_ANY_APP.test(pathname) || TICKET_TASK_DET_ANY_APP.test(pathname),
     init: initTicketShortcuts
   });
 
@@ -141,7 +149,8 @@
     id: 'update-page-shortcuts',
     label: 'Update Page Keyboard Shortcuts',
     defaultEnabled: true,
-    matches: (pathname) => TICKET_UPDATE_ANY_APP.test(pathname) || TICKET_EDIT_ANY_APP.test(pathname),
+    matches: (pathname) => TICKET_UPDATE_ANY_APP.test(pathname) || TICKET_EDIT_ANY_APP.test(pathname)
+      || TICKET_TASK_UPDATE_ANY_APP.test(pathname),
     init: initUpdatePageShortcuts
   });
 
@@ -450,12 +459,15 @@
     if (ticketShortcutsInitialized) return;
     ticketShortcutsInitialized = true;
 
+    // Each key lists element ids to try in order; the first one on the page
+    // is clicked. The ticket page's Update button is btnUpdateTicket, the
+    // Ticket Task page's is btnUpdate.
     const shortcuts = {
-      'u': 'btnUpdateTicket',   // Update
-      'c': 'btnComment',        // Comment
-      'm': 'divMergeInto',      // Merge Into
-      't': 'btnTakeTicket',     // Take Service Request
-      'r': 'divReassignTicket', // Reassign
+      'u': ['btnUpdateTicket', 'btnUpdate'], // Update (ticket, task)
+      'c': ['btnComment'],                   // Comment
+      'm': ['divMergeInto'],                 // Merge Into
+      't': ['btnTakeTicket'],                // Take Service Request
+      'r': ['divReassignTicket'],            // Reassign
     };
 
     function isTypingContext(target) {
@@ -471,9 +483,9 @@
       if (e.ctrlKey || e.altKey || e.metaKey) return;
       if (isTypingContext(e.target)) return;
       const key = e.key.toLowerCase();
-      const elementId = shortcuts[key];
-      if (!elementId) return;
-      const el = document.getElementById(elementId);
+      const elementIds = shortcuts[key];
+      if (!elementIds) return;
+      const el = elementIds.map((id) => document.getElementById(id)).find(Boolean);
       if (!el) return;
       e.preventDefault();
       el.click();
@@ -590,9 +602,18 @@
     if (updatePageShortcutsInitialized) return;
     updatePageShortcutsInitialized = true;
 
+    // Each key lists element ids to try in order; the first one on the page
+    // is clicked. Ticket Update/Edit pages use btnSubmit, the Ticket Task
+    // Update page uses btnSave.
     const shortcuts = {
-      's': 'btnSubmit', // Save
+      's': ['btnSubmit', 'btnSave'], // Save (ticket, task)
     };
+
+    function findShortcutTarget(key) {
+      const elementIds = shortcuts[key];
+      if (!elementIds) return null;
+      return elementIds.map((id) => document.getElementById(id)).find(Boolean) || null;
+    }
 
     function isTypingContext(target) {
       if (!target) return false;
@@ -618,23 +639,20 @@
       // below for that case.
       if (e.ctrlKey && e.altKey && !e.metaKey && e.code === 'KeyS') {
         e.preventDefault();
-        const el = document.getElementById(shortcuts['s']);
+        const el = findShortcutTarget('s');
         if (el) el.click();
         return;
       }
 
       if (e.ctrlKey || e.altKey || e.metaKey) return;
       if (isTypingContext(e.target)) return;
-      const key = e.key.toLowerCase();
-      const elementId = shortcuts[key];
-      if (!elementId) return;
-      const el = document.getElementById(elementId);
+      const el = findShortcutTarget(e.key.toLowerCase());
       if (!el) return;
       e.preventDefault();
       el.click();
     }, true);
 
-    hookCKEditorSaveShortcut(shortcuts);
+    hookCKEditorSaveShortcut(() => findShortcutTarget('s'));
   }
 
   // CKEditor-specific hook: the Comments box renders inside a CKEditor
@@ -642,8 +660,9 @@
   // can't see into. CKEditor exposes its own 'key' event, fired for every
   // keystroke inside the editable area before its own default handling —
   // this bridges the gap without needing raw access to the iframe's DOM.
-  function hookCKEditorSaveShortcut(shortcuts) {
-    const COMMENTS_EDITOR_ID = 'Comments_Content';
+  function hookCKEditorSaveShortcut(findSaveButton) {
+    // Ticket Update page's Comments editor, then the Ticket Task Update page's.
+    const COMMENTS_EDITOR_IDS = ['Comments_Content', 'txtStatusComments_txtEditor_txtBody'];
 
     function attachToEditor(editor) {
       if (editor[EDITOR_HOOK_FLAG]) return; // idempotent, in case of re-init
@@ -652,7 +671,7 @@
         const ck = getCKEditor();
         const comboCode = ck.CTRL + ck.ALT + 83; // Ctrl+Alt+S ('S' = keyCode 83)
         if (evt.data.keyCode === comboCode) {
-          const el = document.getElementById(shortcuts['s']);
+          const el = findSaveButton();
           if (el) el.click();
           evt.cancel();
           return false;
@@ -662,11 +681,11 @@
 
     function tryAttachExisting() {
       const ck = getCKEditor();
-      if (ck && ck.instances && ck.instances[COMMENTS_EDITOR_ID]) {
-        attachToEditor(ck.instances[COMMENTS_EDITOR_ID]);
-        return true;
-      }
-      return false;
+      if (!ck || !ck.instances) return false;
+      const editor = COMMENTS_EDITOR_IDS.map((id) => ck.instances[id]).find(Boolean);
+      if (!editor) return false;
+      attachToEditor(editor);
+      return true;
     }
 
     if (tryAttachExisting()) return;
@@ -676,7 +695,7 @@
       const ck = getCKEditor();
       if (ck) {
         ck.on('instanceReady', function (evt) {
-          if (evt.editor.element && evt.editor.element.$.id === COMMENTS_EDITOR_ID) {
+          if (evt.editor.element && COMMENTS_EDITOR_IDS.includes(evt.editor.element.$.id)) {
             attachToEditor(evt.editor);
           }
         });
